@@ -1,5 +1,4 @@
 import OMAStatements.S_mo_326200
-import Mathlib
 
 open OMA.S_mo_326200
 
@@ -9,14 +8,12 @@ theorem OMA.solution : type_of% @OMA.S_mo_326200.main := by
   refine ⟨q, hq, ?_⟩
   intro p hp f hv hg
   obtain ⟨b⟩ := hr p hp
+  norm_num [Nat.choose] at b
   have hm : f ∈ LinearMap.ker (jet (d := 5) p) := by
-    rw [LinearMap.mem_ker]
+    change jet p f = 0
     ext ⟨i,j⟩
     cases j with
     | none => exact hv i
     | some j => exact hg i j
-  have he : (⟨f, hm⟩ : LinearMap.ker (jet (d := 5) p)) = 0 := by
-    apply b.repr.injective
-    ext i
-    exact Fin.elim0 i
-  exact congrArg Subtype.val he
+  exact congrArg Subtype.val (b.repr.injective
+    (Subsingleton.elim (b.repr ⟨f, hm⟩) (b.repr 0)))
