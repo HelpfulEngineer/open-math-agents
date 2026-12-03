@@ -3,7 +3,7 @@ import Mathlib
 /-!
 Supporting lemmas for the exact fan-in-two gate-list model in
 reductions/ComplexityTheory.P_ne_NP.R3.lean.
-This file formalizes standard circuit dependency and counting arguments.
+This file formalizes standard circuit dependency, counting, and point-edit arguments.
 It does not assert the open superlinear gap-MCSP lower bound or P versus NP.
 The hardness-magnification context is Oliveira, Pich and Santhanam (2021),
 https://theoryofcomputing.org/articles/v017a011/ .
@@ -405,5 +405,418 @@ theorem concrete_gate_floor (c : Circuit)
   have hlog : Nat.log 2 (20+1024) = 10 := by decide +kernel
   norm_num [hlog] at h
   omega
+
+
+/-! Point edits and distance between the two sides of the circuit-size promise. -/
+
+def wires (gs : List Gate) (x : List Bool) : List Bool :=
+  gs.foldl (fun w g => w ++ [g.1 (w[g.2.1]?.getD false) (w[g.2.2]?.getD false)]) x
+
+lemma length_wires (gs : List Gate) (x : List Bool) :
+    (wires gs x).length = x.length + gs.length := by
+  simpa [revWires_reverse,wires] using length_revWires gs.reverse x
+
+lemma wires_append (gs hs : List Gate) (x : List Bool) :
+    wires (gs ++ hs) x = wires hs (wires gs x) := by simp [wires,List.foldl_append]
+
+lemma read_wires_input (gs : List Gate) (x : List Bool) (i : ℕ) (hi : i < x.length) :
+    (wires gs x)[i]?.getD false = x[i]?.getD false := by
+  induction gs generalizing x with
+  | nil => rfl
+  | cons g gs ih =>
+      change (wires gs (x ++ [g.1 (x[g.2.1]?.getD false) (x[g.2.2]?.getD false)]))[i]?.getD false = _
+      rw [ih _ (by simp; omega),List.getElem?_append_left hi]
+
+lemma read_wires_prefix (gs hs : List Gate) (x : List Bool) (i : ℕ)
+    (hi : i < x.length + gs.length) :
+    (wires (gs ++ hs) x)[i]?.getD false = (wires gs x)[i]?.getD false := by
+  rw [wires_append]
+  exact read_wires_input hs _ i (by simpa [length_wires] using hi)
+
+lemma valid_append_gate {n : ℕ} (c : Circuit) (hc : valid n c)
+    (f : Bool → Bool → Bool) (a b : ℕ)
+    (ha : a < n+c.1.length) (hb : b < n+c.1.length) :
+    valid n (c.1 ++ [(f,a,b)], n+c.1.length) := by
+  constructor
+  · simp
+  · intro i hi
+    by_cases h : i < c.1.length
+    · simpa only [List.getElem_append_left h] using hc.2 i h
+    · have he : i = c.1.length := by simp only [List.length_append,List.length_singleton] at hi; omega
+      subst i
+      simpa using And.intro ha hb
+
+lemma run_append_gate (n : ℕ) (gs : List Gate) (f : Bool → Bool → Bool)
+    (a b : ℕ) (x : List Bool) (hx : x.length = n) :
+    run (gs ++ [(f,a,b)], n+gs.length) x =
+      f ((wires gs x)[a]?.getD false) ((wires gs x)[b]?.getD false) := by
+  change (wires (gs ++ [(f,a,b)]) x)[n+gs.length]?.getD false = _
+  rw [wires_append]
+  simp only [wires,List.foldl_cons,List.foldl_nil]
+  rw [read_append]
+  change (if n+gs.length = (wires gs x).length then _ else _) = _
+  simp [length_wires,hx]
+
+def literal (x : List Bool) (l : ℕ × Bool) : Bool := x[l.1]?.getD false == l.2
+
+/-- A nonempty conjunction of k input literals needs k-1 gates. A polarity flag
+lets the initial literal use its original wire, without spending a NOT gate. -/
+lemma compile_tests {n : ℕ} (c : Circuit) (hc : valid n c)
+    (first : ℕ × Bool) (hfirst : first.1 < n) (ls : List (ℕ × Bool)) :
+    (∀ l ∈ ls, l.1 < n) →
+    ∃ (tail : List Gate) (p : ℕ) (b : Bool),
+      valid n (c.1 ++ tail,p) ∧ tail.length = ls.length ∧
+      ∀ x : List Bool, x.length = n →
+        ((wires (c.1 ++ tail) x)[p]?.getD false == b) =
+          (literal x first && ls.all (literal x)) := by
+  induction ls with
+  | nil =>
+      intro _
+      refine ⟨[],first.1,first.2,⟨by simp; omega,by simpa using hc.2⟩,rfl,?_⟩
+      intro x hx
+      simp only [List.append_nil,List.all_nil,Bool.and_true,literal]
+      rw [read_wires_input _ _ _ (by omega)]
+  | cons l ls ih =>
+      intro hl
+      obtain ⟨tail,p,b,hv,hlen,spec⟩ := ih (fun q hq => hl q (List.mem_cons_of_mem _ hq))
+      let f : Bool → Bool → Bool := fun u v => (u == b) && (v == l.2)
+      let g : Gate := (f,p,l.1)
+      have hb : l.1 < n + (c.1 ++ tail).length := by have := hl l (by simp); omega
+      have validNew := valid_append_gate (c.1 ++ tail,p) hv f p l.1 hv.1 hb
+      refine ⟨tail ++ [g],n+(c.1 ++ tail).length,true,?_,by simp [hlen],?_⟩
+      · simpa [g,List.append_assoc] using validNew
+      · intro x hx
+        simp only [← List.append_assoc]
+        change (run ((c.1 ++ tail) ++ [(f,p,l.1)],n+(c.1 ++ tail).length) x == true) = _
+        have beqTrue (v : Bool) : (v == true) = v := by cases v <;> rfl
+        rw [beqTrue]
+        rw [run_append_gate n _ f p l.1 x hx]
+        dsimp [f]
+        rw [spec x hx,read_wires_input _ _ _ (by have := hl l (by simp); omega)]
+        simp only [literal]
+        ac_rfl
+
+
+lemma all_coordinates_eq {n : ℕ} (x a : List Bool) (hx : x.length = n) (ha : a.length = n) :
+    (List.range n).all (fun i => x[i]?.getD false == a[i]?.getD false) = decide (x = a) := by
+  apply Bool.eq_iff_iff.mpr
+  simp only [List.all_eq_true,beq_iff_eq,decide_eq_true_eq]
+  constructor
+  · intro h
+    apply List.ext_getElem (by omega)
+    intro i hix hia
+    have eq := h i (List.mem_range.mpr (by omega))
+    simpa only [List.getElem?_eq_getElem hix,List.getElem?_eq_getElem hia,Option.getD_some] using eq
+  · rintro rfl
+    intro i _
+    rfl
+
+/-- Flipping the answer at one n-bit input costs exactly n additional gates. -/
+theorem flip_point {n : ℕ} (hn : 0 < n) (c : Circuit) (hc : valid n c)
+    (a : List Bool) (ha : a.length = n) :
+    ∃ d : Circuit, valid n d ∧ d.1.length = c.1.length + n ∧
+      ∀ x : List Bool, x.length = n →
+        run d x = Bool.xor (run c x) (decide (x = a)) := by
+  cases n with
+  | zero => omega
+  | succ m =>
+      let ls := (List.range m).map (fun i => (i+1,a[i+1]?.getD false))
+      have hl : ∀ l ∈ ls, l.1 < m+1 := by
+        intro l h
+        obtain ⟨i,hi,rfl⟩ := List.mem_map.mp h
+        have := List.mem_range.mp hi
+        omega
+      obtain ⟨tail,p,b,hv,hlen,spec⟩ :=
+        compile_tests c hc (0,a[0]?.getD false) (by omega) ls hl
+      let gs := c.1 ++ tail
+      let f : Bool → Bool → Bool := fun out v => Bool.xor out (v == b)
+      let d : Circuit := (gs ++ [(f,c.2,p)],m+1+gs.length)
+      have h_old : c.2 < m+1+gs.length := by
+        have := hc.1
+        dsimp [gs]
+        simp only [List.length_append]
+        omega
+      have hd : valid (m+1) d := valid_append_gate (gs,p) hv f c.2 p h_old hv.1
+      refine ⟨d,hd,?_,?_⟩
+      · simp [d,gs,hlen,ls]
+      · intro x hx
+        change run (gs ++ [(f,c.2,p)],m+1+gs.length) x = _
+        rw [run_append_gate (m+1) gs f c.2 p x hx]
+        have hkeep : (wires gs x)[c.2]?.getD false = run c x :=
+          read_wires_prefix c.1 tail x c.2 (by rw [hx]; exact hc.1)
+        change Bool.xor ((wires gs x)[c.2]?.getD false)
+          ((wires gs x)[p]?.getD false == b) = _
+        rw [hkeep,spec x hx]
+        have htests : (literal x (0,a[0]?.getD false) && ls.all (literal x)) =
+            (List.range (m+1)).all (fun i => x[i]?.getD false == a[i]?.getD false) := by
+          rw [List.range_succ_eq_map]
+          simp [ls,literal,List.all_map,Function.comp_def,Nat.succ_eq_add_one]
+        rw [htests,all_coordinates_eq x a hx ha]
+
+lemma index_start (x : List Bool) (a : ℕ) :
+    x.foldl (fun j b => 2*j + cond b 1 0) a = 2^x.length*a + index x := by
+  induction x generalizing a with
+  | nil => simp [index]
+  | cons b xs ih =>
+      have hb : index (b::xs) = 2^xs.length*(cond b 1 0) + index xs := by
+        simpa only [index,List.foldl_cons,Nat.mul_zero,Nat.zero_add] using ih (cond b 1 0)
+      simp only [List.foldl_cons,List.length_cons]
+      rw [ih,hb,Nat.pow_succ]
+      ring
+
+lemma index_cons (b : Bool) (x : List Bool) :
+    index (b::x) = 2^x.length*(cond b 1 0) + index x := by
+  simpa only [index,List.foldl_cons,Nat.mul_zero,Nat.zero_add] using index_start x (cond b 1 0)
+
+lemma index_lt (x : List Bool) : index x < 2^x.length := by
+  induction x with
+  | nil => decide
+  | cons b x ih =>
+      rw [index_cons,List.length_cons,Nat.pow_succ]
+      cases b <;> simp only [Bool.cond_false,Bool.cond_true,Nat.mul_zero,Nat.mul_one,Nat.zero_add] <;> omega
+
+lemma index_injective {x y : List Bool} (hlen : x.length = y.length) (he : index x = index y) : x = y := by
+  induction x generalizing y with
+  | nil => simpa using hlen.symm
+  | cons b xs ih =>
+      cases y with
+      | nil => simp at hlen
+      | cons c ys =>
+          have ht : xs.length = ys.length := by simpa using hlen
+          have hxl := index_lt xs
+          have hyl := index_lt ys
+          rw [index_cons,index_cons,ht] at he
+          have bc : b = c := by
+            cases b <;> cases c
+            all_goals simp_all
+            all_goals omega
+          subst c
+          exact congrArg (List.cons b) (ih ht (Nat.add_left_cancel he))
+
+
+def edit (t : List Bool) (j : ℕ) : List Bool :=
+  t.mapIdx (fun i b => if i = j then !b else b)
+
+lemma length_edit (t : List Bool) (j : ℕ) : (edit t j).length = t.length := by simp [edit]
+
+lemma read_edit (t : List Bool) (j i : ℕ) (hi : i < t.length) :
+    (edit t j)[i]?.getD false =
+      Bool.xor (t[i]?.getD false) (decide (i = j)) := by
+  simp only [edit,List.getElem?_mapIdx,List.getElem?_eq_getElem hi,Option.map_some,Option.getD_some]
+  by_cases h : i = j <;> simp [h]
+
+lemma read_edit_if (t : List Bool) (j i : ℕ) (hi : i < t.length) :
+    (edit t j)[i]?.getD false =
+      if i = j then !(t[i]?.getD false) else t[i]?.getD false := by
+  rw [read_edit t j i hi]
+  by_cases h : i = j <;> simp [h]
+
+lemma small_mono {n low high : ℕ} {t : List Bool} (h : small n low t) (hle : low ≤ high) :
+    small n high t := by
+  obtain ⟨c,hv,hsize,correct⟩ := h
+  exact ⟨c,hv,hsize.trans hle,correct⟩
+
+/-- A single truth-table bit flip costs at most n source gates. -/
+theorem small_edit {n bound : ℕ} (hn : 0 < n) (t : List Bool)
+    (hlen : t.length = 2^n) (ht : small n bound t) (j : ℕ) (hj : j < 2^n) :
+    small n (bound+n) (edit t j) := by
+  obtain ⟨c,hc,hsize,correct⟩ := ht
+  obtain ⟨d,hd,hdsize,dspec⟩ := flip_point hn c hc (address n j) (length_address n j)
+  refine ⟨d,hd,by omega,?_⟩
+  intro x hx
+  have hi : index x < t.length := by simpa [hx,hlen] using index_lt x
+  have heq : (x = address n j) ↔ index x = j := by
+    constructor
+    · rintro rfl
+      exact index_address n j hj
+    · intro he
+      apply index_injective (hx.trans (length_address n j).symm)
+      rwa [index_address n j hj]
+  change run d x = (edit t j)[index x]?.getD false
+  rw [dspec x hx,correct x hx,read_edit t j (index x) hi]
+  change Bool.xor ((t[index x]?).getD false) (decide (x = address n j)) = _
+  simp only [heq]
+
+def edits : List ℕ → List Bool → List Bool
+  | [], t => t
+  | j :: js, t => edits js (edit t j)
+
+lemma length_edits (js : List ℕ) (t : List Bool) : (edits js t).length = t.length := by
+  induction js generalizing t with
+  | nil => rfl
+  | cons j js ih => simp [edits,ih,length_edit]
+
+/-- A list of k truth-table flips costs at most n*k source gates. -/
+theorem small_edits {n bound : ℕ} (hn : 0 < n) (js : List ℕ)
+    (t : List Bool) (hlen : t.length = 2^n) (ht : small n bound t)
+    (hj : ∀ j ∈ js, j < 2^n) :
+    small n (bound+n*js.length) (edits js t) := by
+  induction js generalizing bound t with
+  | nil => simpa [edits] using ht
+  | cons j js ih =>
+      have hfirst := small_edit hn t hlen ht j (hj j (by simp))
+      have hrest := ih (edit t j) (by simpa [length_edit] using hlen) hfirst
+        (fun k hk => hj k (List.mem_cons_of_mem _ hk))
+      have he : bound+n*(j::js).length = (bound+n)+n*js.length := by simp; ring
+      simpa only [edits,he] using hrest
+
+/-- A NO instance cannot be reached from a YES instance with too few point edits. -/
+theorem gap_edit_separation {n low high : ℕ} (hn : 0 < n) (js : List ℕ)
+    (t : List Bool) (hlen : t.length = 2^n) (yes : small n low t)
+    (hj : ∀ j ∈ js, j < 2^n) (no : ¬ small n high (edits js t)) :
+    high < low+n*js.length := by
+  by_contra h
+  exact no (small_mono (small_edits hn js t hlen yes hj) (by omega))
+
+
+lemma read_edits_once (js : List ℕ) (hd : js.Nodup) (t : List Bool) (i : ℕ) (hi : i < t.length) :
+    (edits js t)[i]?.getD false =
+      if i ∈ js then !(t[i]?.getD false) else t[i]?.getD false := by
+  induction js generalizing t with
+  | nil => simp [edits]
+  | cons j js ih =>
+      obtain ⟨hnot,hd⟩ := List.nodup_cons.mp hd
+      rw [edits,ih hd _ (by simpa [length_edit] using hi),read_edit_if t j i hi]
+      by_cases he : i = j
+      · subst i
+        simp [hnot]
+      · by_cases hm : i ∈ js <;> simp [he,hm]
+
+def differences (a b : List Bool) : List ℕ :=
+  (List.range a.length).filter (fun i => a[i]?.getD false != b[i]?.getD false)
+
+lemma differences_nodup (a b : List Bool) : (differences a b).Nodup :=
+  List.Nodup.filter _ List.nodup_range
+
+lemma mem_differences {a b : List Bool} {i : ℕ} :
+    i ∈ differences a b ↔ i < a.length ∧ a[i]?.getD false ≠ b[i]?.getD false := by
+  simp [differences,List.mem_filter]
+
+lemma edits_differences (a b : List Bool) (hlen : a.length = b.length) :
+    edits (differences a b) a = b := by
+  apply List.ext_getElem (by simpa [length_edits] using hlen)
+  intro i hia hib
+  have hi : i < a.length := by simpa [length_edits] using hia
+  have hread := read_edits_once (differences a b) (differences_nodup a b) a i hi
+  have hval : (edits (differences a b) a)[i]?.getD false = b[i]?.getD false := by
+    rw [hread]
+    by_cases he : a[i]?.getD false = b[i]?.getD false
+    · have hnot : i ∉ differences a b := fun h => (mem_differences.mp h).2 he
+      rw [if_neg hnot]
+      exact he
+    · rw [if_pos (mem_differences.mpr ⟨hi,he⟩)]
+      cases ha : a[i]?.getD false <;> cases hb : b[i]?.getD false <;> simp_all
+  simpa only [List.getElem?_eq_getElem hia,List.getElem?_eq_getElem hib,Option.getD_some] using hval
+
+/-- Hamming distance for equal-length truth tables. -/
+def tableDistance (a b : List Bool) : ℕ := (differences a b).length
+
+/-- Circuit size grows by at most n times the truth-table Hamming distance. -/
+theorem small_hamming {n bound : ℕ} (hn : 0 < n) (a b : List Bool)
+    (ha : a.length = 2^n) (hb : b.length = 2^n) (hsmall : small n bound a) :
+    small n (bound+n*tableDistance a b) b := by
+  have h := small_edits hn (differences a b) a ha hsmall
+    (fun i hi => by have := (mem_differences.mp hi).1; omega)
+  simpa only [edits_differences a b (ha.trans hb.symm),tableDistance] using h
+
+/-- Exact finite separation of the two sides of the R3 circuit-size promise. -/
+theorem gap_hamming_separation {n low high : ℕ} (hn : 0 < n) (a b : List Bool)
+    (ha : a.length = 2^n) (hb : b.length = 2^n)
+    (yes : small n low a) (no : ¬ small n high b) :
+    high < low+n*tableDistance a b := by
+  by_contra h
+  exact no (small_mono (small_hamming hn a b ha hb yes) (by omega))
+
+/-- At q=2,m=10, the YES and NO truth tables differ in at least 51 entries. -/
+theorem concrete_gap_distance (a b : List Bool)
+    (ha : a.length = 2^20) (hb : b.length = 2^20)
+    (yes : small 20 5 a) (no : ¬ small 20 1024 b) :
+    51 ≤ tableDistance a b := by
+  have h := gap_hamming_separation (by decide : 0 < 20) a b ha hb yes no
+  omega
+
+
+/-- Every edit path from the small side to the large side crosses a point whose
+complexity is within n gates of the threshold. This supplies the finite
+last-small-before-crossing step without assuming monotonicity along the path. -/
+theorem edit_path_boundary {n threshold : ℕ} (hn : 0 < n) (js : List ℕ)
+    (t : List Bool) (hlen : t.length = 2^n) (yes : small n threshold t)
+    (hj : ∀ j ∈ js, j < 2^n) (no : ¬ small n threshold (edits js t)) :
+    ∃ u : List Bool, ∃ j : ℕ, u.length = 2^n ∧ j < 2^n ∧
+      small n threshold u ∧ ¬ small n threshold (edit u j) ∧
+      ∀ k : ℕ, small n k u → threshold < k+n := by
+  classical
+  induction js generalizing t with
+  | nil => exact (no yes).elim
+  | cons j js ih =>
+      have hfirst := hj j (by simp)
+      by_cases hnext : small n threshold (edit t j)
+      · exact ih (edit t j) (by simpa [length_edit] using hlen) hnext
+          (fun k hk => hj k (List.mem_cons_of_mem _ hk)) no
+      · refine ⟨t,j,hlen,hfirst,yes,hnext,?_⟩
+        intro k hk
+        by_contra h
+        exact hnext (small_mono (small_edit hn t hlen hk j hfirst) (by omega))
+
+lemma index_replicate_false (n : ℕ) : index (List.replicate n false) = 0 := by
+  induction n with
+  | zero => rfl
+  | succ n ih => simp [List.replicate_succ,index_cons,ih]
+
+lemma not_small_zero_of_first_true {n : ℕ} (t : List Bool) (ht : t[0]? = some true) :
+    ¬ small n 0 t := by
+  rintro ⟨⟨gs,p⟩,_,hsize,correct⟩
+  change gs.length ≤ 0 at hsize
+  have hnil : gs = [] := List.length_eq_zero_iff.mp (by omega)
+  have h := correct (List.replicate n false) (by simp)
+  change (wires gs (List.replicate n false))[p]?.getD false =
+    t[index (List.replicate n false)]?.getD false at h
+  rw [hnil,index_replicate_false,ht] at h
+  have hz : (List.replicate n false)[p]?.getD false = false := by
+    by_cases hp : p < n <;> simp [hp]
+  change (List.replicate n false)[p]?.getD false = true at h
+  rw [hz] at h
+  cases h
+
+/-- A basis warning: in the registered all-16-binary-functions basis, NOT a and
+(NOT a) OR b both have minimum size one. An exact +1 OR-guard lemma from an
+AND/OR/NOT basis therefore needs separate cost accounting when translated. -/
+theorem guard_basis_counterexample :
+    (small 1 1 [true,false] ∧ ¬ small 1 0 [true,false]) ∧
+    (small 2 1 [true,true,false,true] ∧ ¬ small 2 0 [true,true,false,true]) := by
+  constructor
+  · refine ⟨?_,not_small_zero_of_first_true _ rfl⟩
+    refine ⟨([(fun (a _ : Bool) => !a,0,0)],1),?_,by decide,?_⟩
+    · constructor
+      · decide
+      · intro i hi
+        have : i = 0 := by simpa using hi
+        subst i
+        norm_num
+    · intro x hx
+      cases x with
+      | nil => simp at hx
+      | cons a xs =>
+          have : xs = [] := List.length_eq_zero_iff.mp (by simpa using hx)
+          subst xs
+          cases a <;> decide +kernel
+  · refine ⟨?_,not_small_zero_of_first_true _ rfl⟩
+    refine ⟨([(fun (a b : Bool) => !a || b,0,1)],2),?_,by decide,?_⟩
+    · constructor
+      · decide
+      · intro i hi
+        have : i = 0 := by simpa using hi
+        subst i
+        norm_num
+    · intro x hx
+      cases x with
+      | nil => simp at hx
+      | cons a xs =>
+          cases xs with
+          | nil => simp at hx
+          | cons b ys =>
+              have : ys = [] := List.length_eq_zero_iff.mp (by simpa using hx)
+              subst ys
+              cases a <;> cases b <;> decide +kernel
 
 end PNPCircuitSupport
