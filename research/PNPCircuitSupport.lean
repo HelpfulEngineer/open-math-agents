@@ -819,4 +819,176 @@ theorem guard_basis_counterexample :
               subst ys
               cases a <;> cases b <;> decide +kernel
 
+/-! Exact Hamming-ball volumes and robust finite circuit counting. -/
+
+def differenceMask {N : ℕ} (a b : Fin N → Bool) : Finset (Fin N) :=
+  Finset.univ.filter (fun i => a i ≠ b i)
+
+def flipMask {N : ℕ} (a : Fin N → Bool) (s : Finset (Fin N)) : Fin N → Bool :=
+  fun i => if i ∈ s then !(a i) else a i
+
+lemma differenceMask_flipMask {N : ℕ} (a : Fin N → Bool) (s : Finset (Fin N)) :
+    differenceMask a (flipMask a s) = s := by
+  ext i
+  cases a i <;> simp [differenceMask, flipMask]
+
+lemma flipMask_differenceMask {N : ℕ} (a b : Fin N → Bool) :
+    flipMask a (differenceMask a b) = b := by
+  funext i
+  cases h : a i <;> cases k : b i <;> simp [differenceMask, flipMask, h, k]
+
+lemma flipMask_injective {N : ℕ} (a : Fin N → Bool) : Function.Injective (flipMask a) := by
+  intro s t h
+  simpa only [differenceMask_flipMask] using congrArg (differenceMask a) h
+
+def errorMasks (N r : ℕ) : Finset (Finset (Fin N)) :=
+  Finset.univ.powerset.filter (fun s => s.card ≤ r)
+
+lemma mem_errorMasks {N r : ℕ} (s : Finset (Fin N)) :
+    s ∈ errorMasks N r ↔ s.card ≤ r := by simp [errorMasks]
+
+def ballVolume (N r : ℕ) : ℕ := ∑ k ∈ Finset.range (r+1), N.choose k
+
+lemma errorMasks_card (N r : ℕ) : (errorMasks N r).card = ballVolume N r := by
+  have split := Finset.card_eq_sum_card_fiberwise (s := errorMasks N r)
+    (t := Finset.range (r+1)) (f := Finset.card)
+    (by intro s hs; exact Finset.mem_range.mpr (by simpa using (mem_errorMasks s).mp hs))
+  rw [split]
+  unfold ballVolume
+  apply Finset.sum_congr rfl
+  intro k hk
+  have heq : (errorMasks N r).filter (fun s => s.card = k) =
+      (Finset.univ : Finset (Fin N)).powersetCard k := by
+    ext s
+    simp only [Finset.mem_filter, mem_errorMasks, Finset.mem_powersetCard]
+    constructor
+    · rintro ⟨_, he⟩; exact ⟨Finset.subset_univ _, he⟩
+    · rintro ⟨_, he⟩; exact ⟨by have := Finset.mem_range.mp hk; omega, he⟩
+  simp only [heq, Finset.card_powersetCard, Finset.card_univ, Fintype.card_fin]
+
+def hammingBall {N : ℕ} (a : Fin N → Bool) (r : ℕ) : Finset (Fin N → Bool) :=
+  (errorMasks N r).image (flipMask a)
+
+lemma mem_hammingBall {N r : ℕ} (a b : Fin N → Bool) :
+    b ∈ hammingBall a r ↔ hammingDist a b ≤ r := by
+  constructor
+  · intro h
+    obtain ⟨s, hs, rfl⟩ := Finset.mem_image.mp h
+    change (differenceMask a (flipMask a s)).card ≤ r
+    rw [differenceMask_flipMask]
+    exact (mem_errorMasks s).mp hs
+  · intro h
+    apply Finset.mem_image.mpr
+    exact ⟨differenceMask a b, (mem_errorMasks _).mpr h, flipMask_differenceMask a b⟩
+
+theorem hammingBall_card {N : ℕ} (a : Fin N → Bool) (r : ℕ) :
+    (hammingBall a r).card = ballVolume N r := by
+  rw [hammingBall, Finset.card_image_of_injective _ (flipMask_injective a), errorMasks_card]
+
+theorem ballVolume_le {N r : ℕ} (hN : 1 ≤ N) :
+    ballVolume N r ≤ (r+1) * N^r := by
+  calc
+    ballVolume N r ≤ ∑ _k ∈ Finset.range (r+1), N^r := by
+      apply Finset.sum_le_sum
+      intro k hk
+      exact (Nat.choose_le_pow N k).trans (Nat.pow_le_pow_right hN (by
+        have := Finset.mem_range.mp hk; omega))
+    _ = (r+1) * N^r := by simp
+
+def nearby {N : ℕ} (S : Finset (Fin N → Bool)) (r : ℕ) : Finset (Fin N → Bool) :=
+  S.biUnion (fun a => hammingBall a r)
+
+lemma mem_nearby {N r : ℕ} (S : Finset (Fin N → Bool)) (b : Fin N → Bool) :
+    b ∈ nearby S r ↔ ∃ a ∈ S, hammingDist a b ≤ r := by
+  simp [nearby, mem_hammingBall]
+
+theorem nearby_card_le {N : ℕ} (S : Finset (Fin N → Bool)) (r : ℕ) :
+    (nearby S r).card ≤ S.card * ballVolume N r := by
+  calc
+    (nearby S r).card ≤ ∑ a ∈ S, (hammingBall a r).card := Finset.card_biUnion_le
+    _ = S.card * ballVolume N r := by simp [hammingBall_card]
+
+theorem exists_far_table {N r : ℕ} (S : Finset (Fin N → Bool))
+    (budget : S.card * ballVolume N r < 2^N) :
+    ∃ b : Fin N → Bool, ∀ a ∈ S, r < hammingDist a b := by
+  classical
+  by_contra! h
+  have sub : Finset.univ ⊆ nearby S r := by
+    intro b _
+    exact (mem_nearby S b).mpr (h b)
+  have total : 2^N ≤ (nearby S r).card := by
+    simpa using Finset.card_le_card sub
+  exact (Nat.not_le_of_lt budget) (total.trans (nearby_card_le S r))
+
+theorem far_tables_card_lower_bound {N r : ℕ} (hN : 0 < N)
+    (S : Finset (Fin N → Bool)) (budget : S.card * ballVolume N r ≤ 2^(N-1)) :
+    2^(N-1) ≤ (Finset.univ.filter (fun b => ∀ a ∈ S, r < hammingDist a b)).card := by
+  classical
+  have far_eq : Finset.univ.filter (fun b => ∀ a ∈ S, r < hammingDist a b) =
+      Finset.univ \ nearby S r := by
+    ext b
+    simp [mem_nearby]
+  rw [far_eq, Finset.card_sdiff_of_subset (Finset.subset_univ _)]
+  have bound := (nearby_card_le S r).trans budget
+  have total : 2^N = 2 * 2^(N-1) := by
+    calc
+      2^N = 2^((N-1)+1) := by congr 1; omega
+      _ = 2 * 2^(N-1) := by rw [pow_succ]; ring
+  simp only [Finset.card_univ, Fintype.card_fun, Fintype.card_fin, Fintype.card_bool]
+  omega
+
+
+noncomputable def robustHardTables (n bound r : ℕ) : Finset (Fin (2^n) → Bool) := by
+  classical
+  exact Finset.univ.filter (fun b => ∀ a ∈ smallTables n bound, r < hammingDist a b)
+
+lemma mem_smallTables {n bound : ℕ} (a : Fin (2^n) → Bool) :
+    a ∈ smallTables n bound ↔ small n bound (List.ofFn a) := by
+  classical
+  simp [smallTables]
+
+lemma mem_robustHardTables {n bound r : ℕ} (b : Fin (2^n) → Bool) :
+    b ∈ robustHardTables n bound r ↔ ∀ a ∈ smallTables n bound, r < hammingDist a b := by
+  classical
+  simp [robustHardTables]
+
+/-- If the code count times the Hamming-ball volume covers at most half the space,
+at least half of all truth tables are farther than r from every small circuit. -/
+theorem robustHardTables_card_lower_bound {n bound r : ℕ} (hn : 0 < n)
+    (budget : ((bound+1) * (16*(n+bound)^2)^bound * (n+bound)) *
+      ballVolume (2^n) r ≤ 2^(2^n-1)) :
+    2^(2^n-1) ≤ (robustHardTables n bound r).card := by
+  apply far_tables_card_lower_bound (pow_pos (by decide : 0 < (2 : ℕ)) n)
+    (smallTables n bound)
+  exact (Nat.mul_le_mul_right _ (smallTables_card_le hn)).trans budget
+
+/-- For 20-input functions, at least half of all truth tables require more than
+50,000 bit changes to agree with any circuit of at most 1,024 gates. This is a
+finite counting statement and supplies no explicit hard function. -/
+theorem concrete_robust_hard_tables :
+    2^(2^20-1) ≤ (robustHardTables 20 1024 50000).card := by
+  have hc : (smallTables 20 1024).card ≤ 2^26650 := by
+    have h := (smallTables_card_le (bound := 1024) (by decide : 0 < 20)).trans
+      (code_count_le_pow (by decide : 0 < 20))
+    have he : (1024+1)*(6+2*Nat.log 2 (20+1024)) = 26650 := by decide +kernel
+    rwa [he] at h
+  have hv : ballVolume (2^20) 50000 ≤ 2^1000016 := by
+    calc
+      ballVolume (2^20) 50000 ≤ (50000+1)*(2^20)^50000 :=
+        ballVolume_le (by norm_num)
+      _ ≤ 2^16*(2^20)^50000 := Nat.mul_le_mul_right _ (by norm_num)
+      _ = 2^1000016 := by rw [← pow_mul, ← pow_add]
+  apply far_tables_card_lower_bound (by norm_num : 0 < (2 : ℕ)^20)
+    (smallTables 20 1024)
+  calc
+    (smallTables 20 1024).card * ballVolume (2^20) 50000 ≤
+        2^26650 * 2^1000016 := Nat.mul_le_mul hc hv
+    _ = 2^1026666 := by rw [← pow_add]
+    _ ≤ 2^(2^20-1) := pow_le_pow_right₀ (by decide : 1 ≤ (2 : ℕ))
+      (by decide +kernel : 1026666 ≤ 2^20-1)
+
+theorem concrete_robust_hard_nonempty : (robustHardTables 20 1024 50000).Nonempty :=
+  Finset.card_pos.mp ((pow_pos (by decide : 0 < (2 : ℕ)) _).trans_le
+    concrete_robust_hard_tables)
+
 end PNPCircuitSupport
