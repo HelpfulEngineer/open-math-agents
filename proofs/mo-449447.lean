@@ -34,16 +34,13 @@ theorem OMA.disproof : ¬ (type_of% @OMA.S_mo_449447.main) := by
       exact (abs_add_le _ _).trans (add_le_add hz h0)
     fin_cases i <;> simp at hi <;> linarith
   obtain ⟨c, hpos, b, hb⟩ := h 2 (by decide) P hc
-  let t := max 1 ((|b| + 2) / c)
-  have ht : 1 ≤ t := le_max_left _ _
-  have hct : |b| + 2 ≤ c*t := by
-    rw [mul_comm]; exact (div_le_iff₀ hpos).mp (le_max_right _ _)
-  have ht2 : 1 ≤ t^2 := by nlinarith [sq_nonneg (t-1)]
-  have hbig : t^2 ≤ c*t^3 - b := by
-    nlinarith [mul_le_mul_of_nonneg_right hct (sq_nonneg t),
-      mul_nonneg (abs_nonneg b) (sub_nonneg.mpr ht2), le_abs_self b]
+  let t := max (2 / c) (|b| + 2)
+  have ht : |b| + 2 ≤ t := le_max_right _ _
+  have hct : 2 ≤ c*t := (div_le_iff₀' hpos).mp (le_max_left _ _)
+  have ht0 : 0 ≤ t := by linarith [abs_nonneg b]
   obtain ⟨i, hi⟩ := hb ![t^3, t^3+t]
   rw [ev] at hi
-  fin_cases i <;> simp [abs_of_nonneg (show 0 ≤ t by linarith),
+  fin_cases i <;> simp [abs_of_nonneg ht0,
     abs_of_nonneg (show 0 ≤ t^3+t by positivity)] at hi <;>
-    nlinarith [mul_nonneg hpos.le (show 0 ≤ t by linarith)]
+    nlinarith [mul_le_mul_of_nonneg_right hct (sq_nonneg t),
+      sq_nonneg (t - 1), le_abs_self b, abs_nonneg b]
