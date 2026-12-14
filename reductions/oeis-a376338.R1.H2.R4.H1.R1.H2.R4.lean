@@ -11,7 +11,7 @@ b | bd | a with a/b odd gives a quotient with at least two distinct
 prime factors. It is 1 modulo p, so cannot itself be prime since
 p does not divide the totient. Squarefreeness prevents reuse of primes.
 Source: https://oeis.org/A376338 -/
-namespace OMA.R_oeis_a376338_R1_H2_R4_H1_R1_H2_R2
+namespace OMA.R_oeis_a376338_R1_H2_R4_H1_R1_H2_R4
 open OMA.S_oeis_a376338
 
 def H1 : Prop :=
@@ -217,4 +217,4 @@ theorem main : H1 → H2 → OMA.R_oeis_a376338_R1_H2_R4_H1_R1.H2 := by
   obtain ⟨h4,hs,blocks⟩ := structuralCase p a m hp8 ha hev hm eq
   exact rest p a hp hp8 ha h4 hs blocks ht
 
-end OMA.R_oeis_a376338_R1_H2_R4_H1_R1_H2_R2
+end OMA.R_oeis_a376338_R1_H2_R4_H1_R1_H2_R4
